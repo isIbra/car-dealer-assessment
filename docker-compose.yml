@@ -1,0 +1,131 @@
+version: '3.8'
+
+services:
+  # PostgreSQL for UserManagementService and CoreTransactionsService
+  postgres:
+    image: postgres:16
+    container_name: car-dealer-postgres
+    environment:
+      - POSTGRES_USER=cardealer
+      - POSTGRES_PASSWORD=cardealer123
+      - POSTGRES_DB=cardealer
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - car-dealer-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cardealer -d cardealer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # MongoDB for VehicleService
+  mongodb:
+    image: mongo:7.0
+    container_name: car-dealer-mongodb
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=admin123
+      - MONGO_INITDB_DATABASE=VehicleDb
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - car-dealer-network
+    healthcheck:
+      test: ["CMD","mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # UserManagementService
+  user-service:
+    build:
+      context: ./UserManagementService
+      dockerfile: Dockerfile
+    container_name: car-dealer-user-service
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - JwtSettings__SecretKey=4642E668AE48B2146694D72531446ABC
+      - JwtSettings__Issuer=CarDealerUserService
+      - JwtSettings__Audience=CarDealerClients
+      - JwtSettings__ExpiryInMinutes=60
+      - ConnectionStrings__DefaultConnection=Host=postgres;Database=usermanagement;Username=cardealer;Password=cardealer123
+      - ExternalServices__CoreTransactionsUrl=http://transaction-service:8082
+    ports:
+      - "5001:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - car-dealer-network
+    restart: unless-stopped
+
+  # VehicleService  
+  vehicle-service:
+    build:
+      context: ./VehicleService
+      dockerfile: Dockerfile
+    container_name: car-dealer-vehicle-service
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8081
+      - ConnectionStrings__MongoDB=mongodb://admin:admin123@mongodb:27017
+      - DatabaseSettings__DatabaseName=VehicleDb
+      - JwtSettings__SecretKey=4642E668AE48B2146694D72531446ABC
+      - JwtSettings__Issuer=CarDealerUserService
+      - JwtSettings__Audience=CarDealerClients
+    ports:
+      - "5002:8081"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - car-dealer-network
+    restart: unless-stopped
+
+  # CoreTransactionsService
+  transaction-service:
+    build:
+      context: ./CoreTransactionsService
+      dockerfile: Dockerfile
+    container_name: car-dealer-transaction-service
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8082
+      - JwtSettings__SecretKey=4642E668AE48B2146694D72531446ABC
+      - JwtSettings__Issuer=CarDealerUserService
+      - JwtSettings__Audience=CarDealerClients
+      - ExternalServices__UserManagementUrl=http://user-service:8080
+      - ExternalServices__VehicleUrl=http://vehicle-service:8081
+      - ConnectionStrings__DefaultConnection=Host=postgres;Database=CoreTransactionsDB;Username=cardealer;Password=cardealer123
+    ports:
+      - "5003:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      vehicle-service:
+        condition: service_started
+    networks:
+      - car-dealer-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  mongodb_data:
+    driver: local
+
+networks:
+  car-dealer-network:
+    driver: bridge
